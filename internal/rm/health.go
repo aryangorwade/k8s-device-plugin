@@ -93,22 +93,18 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 	}()
 
 	placedDevices := make([]placedDevice, 0, len(devices))
-	deviceIDToGiMap := make(map[string]uint32)
-	deviceIDToCiMap := make(map[string]uint32)
 	// Track the last reported health of each parent GPU that supports recovery-action events.
 	// Recovery-action events are ignored while a GPU is marked healthy.
 	lastGPUHealthState := make(map[string]bool)
 
 	eventMask := uint64(nvml.EventTypeXidCriticalError | nvml.EventTypeGpuRecoveryAction | nvml.EventTypeDoubleBitEccError | nvml.EventTypeSingleBitEccError)
 	for _, d := range devices {
-		uuid, gi, ci, err := r.getDevicePlacement(d)
+		uuid, _, _, err := r.getDevicePlacement(d)
 		if err != nil {
 			klog.Warningf("Could not determine device placement for %v: %v; Marking it unhealthy.", d.ID, err)
 			health <- HealthEvent{Device: d, Health: pluginapi.Unhealthy}
 			continue
 		}
-		deviceIDToGiMap[d.ID] = gi
-		deviceIDToCiMap[d.ID] = ci
 		placedDevices = append(placedDevices, placedDevice{parentUUID: uuid, device: d})
 	}
 	parentToDeviceMap := groupByParent(placedDevices)
@@ -132,6 +128,11 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 			continue
 		}
 
+		if supportedEvents&nvml.EventTypeGpuRecoveryAction == 0 {
+			klog.Warningf("Skipping health checks for GPU %s: recovery-action events are unsupported", parentUUID)
+			continue
+		}
+
 		ret = gpu.RegisterEvents(eventMask&supportedEvents, eventSet)
 		switch {
 		case ret == nvml.ERROR_NOT_SUPPORTED:
@@ -141,11 +142,15 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 			for _, d := range subdevices {
 				health <- HealthEvent{Device: d, Health: pluginapi.Unhealthy}
 			}
-		case supportedEvents&nvml.EventTypeGpuRecoveryAction != 0:
+		default:
 			// A recovery action may be pending from before the plugin started. The XID that
 			// caused it is unknown, so the allowlist cannot be applied.
 			lastGPUHealthState[parentUUID] = sendGpuRecoveryActionHealth(stop, gpu, parentUUID, subdevices, health)
 		}
+	}
+
+	if len(lastGPUHealthState) == 0 {
+		return nil
 	}
 
 	for {
@@ -204,22 +209,6 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 			if e.EventType == nvml.EventTypeXidCriticalError || !wasHealthy {
 				lastGPUHealthState[parentUUID] = sendGpuRecoveryActionHealth(stop, e.Device, parentUUID, ds, health)
 			}
-			// The parent GPU's recovery action applies to all its MIG devices.
-			continue
-		}
-
-		for _, d := range ds {
-			if d.IsMigDevice() {
-				gi := deviceIDToGiMap[d.ID]
-				ci := deviceIDToCiMap[d.ID]
-				if !matchesMigEvent(gi, ci, e.GpuInstanceId, e.ComputeInstanceId) {
-					continue
-				}
-				klog.Infof("Event for mig device %v (gi=%v, ci=%v)", d.ID, gi, ci)
-			}
-
-			klog.Infof("XidCriticalError: Xid=%d on Device=%s; marking device as unhealthy.", e.EventData, d.ID)
-			health <- HealthEvent{Device: d, Health: pluginapi.Unhealthy}
 		}
 	}
 }
