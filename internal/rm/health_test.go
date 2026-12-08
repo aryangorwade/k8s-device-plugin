@@ -573,18 +573,13 @@ func recoveryActionValue(action nvml.DeviceGpuRecoveryAction) nvml.FieldValue {
 }
 
 func TestSendGpuRecoveryActionHealth(t *testing.T) {
-	const busID = "00000000:C1:00.0"
-	var pciInfo nvml.PciInfo
-	for i := range len(busID) {
-		pciInfo.BusId[i] = int8(busID[i])
-	}
+	const parentUUID = "GPU-A"
 
 	testCases := []struct {
 		description string
 		gpu         *fakeFieldValuesDevice
 		expected    string
-		pciRet      nvml.Return
-		wantBusID   string
+		wantLog     string
 	}{
 		{
 			description: "no recovery action",
@@ -592,18 +587,10 @@ func TestSendGpuRecoveryActionHealth(t *testing.T) {
 			expected:    pluginapi.Healthy,
 		},
 		{
-			description: "IMEX domain recovery with PCI bus ID",
+			description: "IMEX domain recovery",
 			gpu:         &fakeFieldValuesDevice{value: recoveryActionValue(nvml.GPU_RECOVERY_ACTION_RECOVER_IMEX_DOMAIN)},
 			expected:    pluginapi.Healthy,
-			pciRet:      nvml.SUCCESS,
-			wantBusID:   busID,
-		},
-		{
-			description: "IMEX domain recovery with failed PCI lookup",
-			gpu:         &fakeFieldValuesDevice{value: recoveryActionValue(nvml.GPU_RECOVERY_ACTION_RECOVER_IMEX_DOMAIN)},
-			expected:    pluginapi.Healthy,
-			pciRet:      nvml.ERROR_NOT_SUPPORTED,
-			wantBusID:   "unknown",
+			wantLog:     "RECOVER_IMEX_DOMAIN for GPU " + parentUUID,
 		},
 		{
 			description: "GPU reset",
@@ -638,16 +625,9 @@ func TestSendGpuRecoveryActionHealth(t *testing.T) {
 			klog.LogToStderr(false)
 			klog.SetOutput(&logs)
 
-			lookupCalled := false
-			getPCIInfo := func() (nvml.PciInfo, nvml.Return) {
-				lookupCalled = true
-				return pciInfo, tc.pciRet
-			}
-			healthy := sendGpuRecoveryActionHealth(make(chan any), tc.gpu, "GPU-A", []*Device{mig1, mig2}, health, getPCIInfo)
-
-			require.Equal(t, tc.wantBusID != "", lookupCalled)
-			if tc.wantBusID != "" {
-				require.Contains(t, logs.String(), "pciBusId="+tc.wantBusID+")")
+			healthy := sendGpuRecoveryActionHealth(make(chan any), tc.gpu, parentUUID, []*Device{mig1, mig2}, health)
+			if tc.wantLog != "" {
+				require.Contains(t, logs.String(), tc.wantLog)
 			}
 			require.Equal(t, tc.expected == pluginapi.Healthy, healthy)
 			require.Len(t, health, 2)
