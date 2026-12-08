@@ -342,23 +342,6 @@ func getDisabledHealthCheckXids() disabledXIDs {
 		strings.Split(strings.ToLower(os.Getenv(envEnableHealthChecks)), ",")...,
 	)
 
-	// Add the list of hardcoded disabled (ignored) XIDs:
-	// FIXME: formalize the full list and document it.
-	// https://docs.nvidia.com/deploy/xid-errors/latest/analyzing-xid-catalog.html
-	// Application errors: the GPU should still be healthy
-	ignoredXids := []uint64{
-		13, // Graphics Engine Exception
-		31, // GPU memory page fault
-		32, // PBDMA Error
-		43, // GPU stopped processing
-		45, // Preemptive cleanup, due to previous errors
-		68, // Video processor exception
-		69, // Graphics Engine Class Error
-	}
-	for _, ignored := range ignoredXids {
-		disabled[ignored] = true
-	}
-
 	// Explicitly ENABLE specific XIDs,
 	for enabled := range enabled {
 		disabled[enabled] = false
