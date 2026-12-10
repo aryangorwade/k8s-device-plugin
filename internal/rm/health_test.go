@@ -93,25 +93,17 @@ func TestGetDisabledHealthCheckXids(t *testing.T) {
 		expectedDisabled    map[uint64]bool
 	}{
 		{
-			description:         "empty envvars are default disabled",
+			description:         "empty envvars disable nothing",
 			expectedAllDisabled: false,
-			expectedContents: disabledXIDs{
-				13: true,
-				31: true,
-				32: true,
-				43: true,
-				45: true,
-				68: true,
-				69: true,
-			},
+			expectedContents:    disabledXIDs{},
 			expectedDisabled: map[uint64]bool{
-				13: true,
-				31: true,
-				32: true,
-				43: true,
-				45: true,
-				68: true,
-				69: true,
+				13: false,
+				31: false,
+				32: false,
+				43: false,
+				45: false,
+				68: false,
+				69: false,
 			},
 		},
 		{
@@ -119,14 +111,7 @@ func TestGetDisabledHealthCheckXids(t *testing.T) {
 			disabled:            "all",
 			expectedAllDisabled: true,
 			expectedContents: disabledXIDs{
-				0:  true,
-				13: true,
-				31: true,
-				32: true,
-				43: true,
-				45: true,
-				68: true,
-				69: true,
+				0: true,
 			},
 			expectedDisabled: map[uint64]bool{
 				13:  true,
@@ -144,14 +129,7 @@ func TestGetDisabledHealthCheckXids(t *testing.T) {
 			disabled:            "xids",
 			expectedAllDisabled: true,
 			expectedContents: disabledXIDs{
-				0:  true,
-				13: true,
-				31: true,
-				32: true,
-				43: true,
-				45: true,
-				68: true,
-				69: true,
+				0: true,
 			},
 			expectedDisabled: map[uint64]bool{
 				13:  true,
@@ -169,14 +147,7 @@ func TestGetDisabledHealthCheckXids(t *testing.T) {
 			enabled:             "all",
 			expectedAllDisabled: false,
 			expectedContents: disabledXIDs{
-				0:  false,
-				13: true,
-				31: true,
-				32: true,
-				43: true,
-				45: true,
-				68: true,
-				69: true,
+				0: false,
 			},
 			expectedDisabled: map[uint64]bool{
 				13:  false,
@@ -196,13 +167,6 @@ func TestGetDisabledHealthCheckXids(t *testing.T) {
 			expectedAllDisabled: false,
 			expectedContents: disabledXIDs{
 				0:  true,
-				13: true,
-				31: true,
-				32: true,
-				43: true,
-				45: true,
-				68: true,
-				69: true,
 				79: false,
 			},
 			expectedDisabled: map[uint64]bool{
@@ -224,23 +188,16 @@ func TestGetDisabledHealthCheckXids(t *testing.T) {
 			expectedAllDisabled: false,
 			expectedContents: disabledXIDs{
 				11: false,
-				13: true,
-				31: true,
-				32: true,
-				43: true,
-				45: true,
-				68: true,
-				69: true,
 			},
 			expectedDisabled: map[uint64]bool{
 				11:  false,
-				13:  true,
-				31:  true,
-				32:  true,
-				43:  true,
-				45:  true,
-				68:  true,
-				69:  true,
+				13:  false,
+				31:  false,
+				32:  false,
+				43:  false,
+				45:  false,
+				68:  false,
+				69:  false,
 				555: false,
 			},
 		},
@@ -473,72 +430,6 @@ func TestGroupByParent(t *testing.T) {
 	require.Equal(t, []*Device{deviceB0}, grouped[parentB])
 }
 
-func TestMatchesMigEvent(t *testing.T) {
-	testCases := []struct {
-		description string
-		deviceGI    uint32
-		deviceCI    uint32
-		eventGI     uint32
-		eventCI     uint32
-		expected    bool
-	}{
-		{
-			description: "GI and CI match",
-			deviceGI:    3,
-			deviceCI:    0,
-			eventGI:     3,
-			eventCI:     0,
-			expected:    true,
-		},
-		{
-			description: "only GI is specified and matches",
-			deviceGI:    3,
-			deviceCI:    0,
-			eventGI:     3,
-			eventCI:     0xFFFFFFFF,
-			expected:    true,
-		},
-		{
-			description: "only GI is specified and does not match",
-			deviceGI:    5,
-			deviceCI:    0,
-			eventGI:     3,
-			eventCI:     0xFFFFFFFF,
-			expected:    false,
-		},
-		{
-			description: "only CI is specified and matches",
-			deviceGI:    3,
-			deviceCI:    0,
-			eventGI:     0xFFFFFFFF,
-			eventCI:     0,
-			expected:    true,
-		},
-		{
-			description: "only CI is specified and does not match",
-			deviceGI:    3,
-			deviceCI:    1,
-			eventGI:     0xFFFFFFFF,
-			eventCI:     0,
-			expected:    false,
-		},
-		{
-			description: "neither GI nor CI is specified",
-			deviceGI:    3,
-			deviceCI:    0,
-			eventGI:     0xFFFFFFFF,
-			eventCI:     0xFFFFFFFF,
-			expected:    true,
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.description, func(t *testing.T) {
-			require.Equal(t, tc.expected, matchesMigEvent(tc.deviceGI, tc.deviceCI, tc.eventGI, tc.eventCI))
-		})
-	}
-}
-
 // fakeFieldValuesDevice is a minimal nvml.Device test double that answers field
 // value queries with a fixed result.
 type fakeFieldValuesDevice struct {
@@ -701,9 +592,9 @@ func xidEvent(gpu nvml.Device, xid uint64) nvml.EventData {
 	return nvml.EventData{Device: gpu, EventType: nvml.EventTypeXidCriticalError, EventData: xid}
 }
 
-func checkHealthReports(t *testing.T, gpu *fakeFieldValuesDevice, events []waitResult, want ...string) {
+func checkHealthReports(t *testing.T, gpu *fakeFieldValuesDevice, disabled string, events []waitResult, want ...string) {
 	t.Helper()
-	t.Setenv(envDisableHealthChecks, "")
+	t.Setenv(envDisableHealthChecks, disabled)
 	t.Setenv(envEnableHealthChecks, "")
 	device := &Device{Device: pluginapi.Device{ID: healthTestGPU}}
 	stop := make(chan any)
@@ -727,20 +618,21 @@ func TestCheckHealthRecoversAfterGlobalError(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			gpu := gpuWithRecoveryAction(nvml.GPU_RECOVERY_ACTION_NONE)
-			checkHealthReports(t, gpu, []waitResult{failure, {event: recoveryEvent(gpu)}},
+			checkHealthReports(t, gpu, "", []waitResult{failure, {event: recoveryEvent(gpu)}},
 				pluginapi.Healthy, pluginapi.Unhealthy, pluginapi.Healthy)
 			require.Equal(t, 2, gpu.reads)
 		})
 	}
 }
 
-// An ignored XID and the recovery event that follows it must not trigger a
-// read, even with a drain pending. An enabled XID must detect the drain.
-// Once it clears, one recovery event restores health. A duplicate skips the read.
-func TestCheckHealthXIDAllowlistAndRecovery(t *testing.T) {
+// An XID disabled through DP_DISABLE_HEALTHCHECKS and the recovery event that
+// follows it must not trigger a read, even with a drain pending. Any other XID
+// must detect the drain. Once it clears, one recovery event restores health.
+// A duplicate skips the read.
+func TestCheckHealthXIDIgnorelistAndRecovery(t *testing.T) {
 	gpu := gpuWithRecoveryAction(nvml.GPU_RECOVERY_ACTION_NONE)
 	recovery := recoveryEvent(gpu)
-	checkHealthReports(t, gpu, []waitResult{
+	checkHealthReports(t, gpu, "43", []waitResult{
 		{event: xidEvent(gpu, 43), before: func() {
 			gpu.value = recoveryActionValue(nvml.GPU_RECOVERY_ACTION_DRAIN_AND_RESET)
 		}},
@@ -764,7 +656,7 @@ func TestCheckHealthXIDAllowlistAndRecovery(t *testing.T) {
 // when the drain clears, even if the plugin never received an XID.
 func TestCheckHealthRecoveryPendingAtStartup(t *testing.T) {
 	gpu := gpuWithRecoveryAction(nvml.GPU_RECOVERY_ACTION_DRAIN_AND_RESET)
-	checkHealthReports(t, gpu, []waitResult{
+	checkHealthReports(t, gpu, "", []waitResult{
 		{event: recoveryEvent(gpu), before: func() {
 			gpu.value = recoveryActionValue(nvml.GPU_RECOVERY_ACTION_NONE)
 		}},
@@ -772,26 +664,11 @@ func TestCheckHealthRecoveryPendingAtStartup(t *testing.T) {
 	require.Equal(t, 2, gpu.reads)
 }
 
-// The checker must register only for events the GPU supports. On XID 79,
-// a recovery-capable GPU reads the action and stays healthy on NONE.
-// An XID-only GPU must report Unhealthy without reading the action.
-func TestCheckHealthRecoveryEventSupport(t *testing.T) {
-	const xid = nvml.EventTypeXidCriticalError
-	for _, tc := range []struct {
-		name      string
-		supported uint64
-		reports   []string
-		reads     int
-	}{
-		{"XID and recovery", xid | nvml.EventTypeGpuRecoveryAction, []string{pluginapi.Healthy, pluginapi.Healthy}, 2},
-		{"XID only", xid, []string{pluginapi.Unhealthy}, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			gpu := gpuWithRecoveryAction(nvml.GPU_RECOVERY_ACTION_NONE)
-			gpu.supportedEvents = tc.supported
-			checkHealthReports(t, gpu, []waitResult{{event: xidEvent(gpu, 79)}}, tc.reports...)
-			require.Equal(t, tc.supported, gpu.registeredEvents)
-			require.Equal(t, tc.reads, gpu.reads)
-		})
-	}
+// A GPU without recovery-action events is not registered and gets no health checks.
+func TestCheckHealthSkipsGPUsWithoutRecoveryEvents(t *testing.T) {
+	gpu := gpuWithRecoveryAction(nvml.GPU_RECOVERY_ACTION_NONE)
+	gpu.supportedEvents = nvml.EventTypeXidCriticalError
+	checkHealthReports(t, gpu, "", nil)
+	require.Zero(t, gpu.registeredEvents)
+	require.Zero(t, gpu.reads)
 }

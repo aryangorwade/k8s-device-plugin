@@ -31,8 +31,8 @@ import (
 const (
 	// envDisableHealthChecks defines the environment variable that is checked to determine whether healthchecks
 	// should be disabled. If this envvar is set to "all" or contains the string "xids", healthchecks are
-	// disabled entirely. If set, the envvar is treated as a comma-separated list of Xids to ignore. Note that
-	// this is in addition to the Application errors that are already ignored.
+	// disabled entirely. If set, the envvar is treated as a comma-separated list of Xids to ignore. No Xids
+	// are ignored by default.
 	envDisableHealthChecks = "DP_DISABLE_HEALTHCHECKS"
 	// envEnableHealthChecks defines the environment variable that is checked to
 	// determine which XIDs should be explicitly enabled. XIDs specified here
@@ -61,12 +61,6 @@ func withHealth(d *Device, health string) *Device {
 	c := d.DeepCopy()
 	c.Health = health
 	return c
-}
-
-func matchesMigEvent(deviceGI, deviceCI, eventGI, eventCI uint32) bool {
-	giMatches := eventGI == nvml.GPU_INSTANCE_ID_ANY || deviceGI == eventGI
-	ciMatches := eventCI == nvml.COMPUTE_INSTANCE_ID_ANY || deviceCI == eventCI
-	return giMatches && ciMatches
 }
 
 // CheckHealth performs health checks on a set of devices, writing device health updates to the 'health' channel
@@ -101,22 +95,19 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 	}()
 
 	placedDevices := make([]placedDevice, 0, len(devices))
-	deviceIDToGiMap := make(map[string]uint32)
-	deviceIDToCiMap := make(map[string]uint32)
-	// Track the last reported health of each parent GPU that supports recovery-action events.
+
+	// Track the last reported health via recovery action of each parent GPU.
 	// Recovery-action events are ignored while a GPU is marked healthy.
 	lastGPUHealthState := make(map[string]bool)
 
 	eventMask := uint64(nvml.EventTypeXidCriticalError | nvml.EventTypeGpuRecoveryAction | nvml.EventTypeDoubleBitEccError | nvml.EventTypeSingleBitEccError)
 	for _, d := range devices {
-		uuid, gi, ci, err := r.getDevicePlacement(d)
+		uuid, _, _, err := r.getDevicePlacement(d)
 		if err != nil {
 			klog.Warningf("Could not determine device placement for %v: %v; Marking it unhealthy.", d.ID, err)
 			health <- withHealth(d, pluginapi.Unhealthy)
 			continue
 		}
-		deviceIDToGiMap[d.ID] = gi
-		deviceIDToCiMap[d.ID] = ci
 		placedDevices = append(placedDevices, placedDevice{parentUUID: uuid, device: d})
 	}
 	parentToDeviceMap := groupByParent(placedDevices)
@@ -140,6 +131,11 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 			continue
 		}
 
+		if supportedEvents&nvml.EventTypeGpuRecoveryAction == 0 {
+			klog.Warningf("Device %v does not support GPU recovery action events; skipping its health checks", parentUUID)
+			continue
+		}
+
 		ret = gpu.RegisterEvents(eventMask&supportedEvents, eventSet)
 		switch {
 		case ret == nvml.ERROR_NOT_SUPPORTED:
@@ -149,9 +145,10 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 			for _, d := range subdevices {
 				health <- withHealth(d, pluginapi.Unhealthy)
 			}
-		case supportedEvents&nvml.EventTypeGpuRecoveryAction != 0:
+		default:
+			// Only GPUs that successfully registered for events are added to lastGPUHealthState.
 			// A recovery action may be pending from before the plugin started. The XID that
-			// caused it is unknown, so the allowlist cannot be applied.
+			// caused it is unknown, so the ignorelist cannot be applied.
 			lastGPUHealthState[parentUUID] = sendGpuRecoveryActionHealth(stop, gpu, parentUUID, subdevices, health)
 		}
 	}
@@ -172,12 +169,12 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 			for _, d := range devices {
 				health <- withHealth(d, pluginapi.Unhealthy)
 			}
-			markRecoveryActionUnhealthy(lastGPUHealthState)
+			recordAllGPUStatesUnhealthy(lastGPUHealthState)
 			continue
 		}
 
 		if e.EventType != nvml.EventTypeXidCriticalError && e.EventType != nvml.EventTypeGpuRecoveryAction {
-			klog.Infof("Skipping non-nvmlEventTypeXidCriticalError event: %+v", e)
+			klog.Infof("Skipping non-nvmlEventTypeXidCriticalError and non-nvmlEventTypeGpuRecoveryAction event: %+v", e)
 			continue
 		}
 
@@ -194,7 +191,7 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 			for _, d := range devices {
 				health <- withHealth(d, pluginapi.Unhealthy)
 			}
-			markRecoveryActionUnhealthy(lastGPUHealthState)
+			recordAllGPUStatesUnhealthy(lastGPUHealthState)
 			continue
 		}
 
@@ -204,40 +201,22 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 			continue
 		}
 
-		if wasHealthy, tracked := lastGPUHealthState[parentUUID]; tracked {
-			// Ignored XIDs were skipped above. For any other critical XID, read the
-			// parent GPU's recovery action and report the resulting health for all its devices.
-			// Ignore recovery-action events while the GPU was last marked healthy. If it was
-			// marked unhealthy, check the current recovery action so the plugin can report when it recovers.
-			if e.EventType == nvml.EventTypeXidCriticalError || !wasHealthy {
-				// There is no ordering guarantee between XID and recovery
-				// action notifications. If the recovery action lags behind the
-				// XID notification, this read can return a stale NONE and
-				// incorrectly leave the GPU marked healthy.
-				lastGPUHealthState[parentUUID] = sendGpuRecoveryActionHealth(stop, e.Device, parentUUID, ds, health)
-			}
-			// The parent GPU's recovery action applies to all its MIG devices.
-			continue
-		}
-
-		for _, d := range ds {
-			if d.IsMigDevice() {
-				gi := deviceIDToGiMap[d.ID]
-				ci := deviceIDToCiMap[d.ID]
-				if !matchesMigEvent(gi, ci, e.GpuInstanceId, e.ComputeInstanceId) {
-					continue
-				}
-				klog.Infof("Event for mig device %v (gi=%v, ci=%v)", d.ID, gi, ci)
-			}
-
-			klog.Infof("XidCriticalError: Xid=%d on Device=%s; marking device as unhealthy.", e.EventData, d.ID)
-			health <- withHealth(d, pluginapi.Unhealthy)
+		wasHealthy := lastGPUHealthState[parentUUID]
+		// Ignored XIDs were skipped above. For any other critical XID, read the
+		// parent GPU's recovery action and report the resulting health for all its devices.
+		// Ignore recovery-action events while the GPU was last marked healthy. Instead, if it was
+		// last marked unhealthy, check the current recovery action so the plugin can report when it recovers.
+		if e.EventType == nvml.EventTypeXidCriticalError || !wasHealthy {
+			// There is no ordering guarantee between XID and recovery action notifications. If the
+			// recovery action lags behind the XID notification, this read can return a stale NONE and
+			// incorrectly leave the GPU marked healthy.
+			lastGPUHealthState[parentUUID] = sendGpuRecoveryActionHealth(stop, e.Device, parentUUID, ds, health)
 		}
 	}
 }
 
-// markRecoveryActionUnhealthy marks every GPU in lastGPUHealthState as unhealthy.
-func markRecoveryActionUnhealthy(lastGPUHealthState map[string]bool) {
+// recordAllGPUStatesUnhealthy records every GPU in lastGPUHealthState as unhealthy.
+func recordAllGPUStatesUnhealthy(lastGPUHealthState map[string]bool) {
 	for uuid := range lastGPUHealthState {
 		lastGPUHealthState[uuid] = false
 	}
@@ -337,11 +316,10 @@ func (h disabledXIDs) IsDisabled(xid uint64) bool {
 // getDisabledHealthCheckXids returns the XIDs that should be ignored.
 // Here we combine the following (in order of precedence):
 // * A list of explicitly disabled XIDs (including all XIDs)
-// * A list of hardcoded disabled XIDs
 // * A list of explicitly enabled XIDs (including all XIDs)
 //
 // Note that if an XID is explicitly enabled, this takes precedence over it
-// having been disabled either explicitly or implicitly.
+// having been disabled.
 func getDisabledHealthCheckXids() disabledXIDs {
 	disabled := newHealthCheckXIDs(
 		// TODO: We should not read the envvar here directly, but instead
@@ -353,23 +331,6 @@ func getDisabledHealthCheckXids() disabledXIDs {
 		// "upgrade" this to a top-level config option.
 		strings.Split(strings.ToLower(os.Getenv(envEnableHealthChecks)), ",")...,
 	)
-
-	// Add the list of hardcoded disabled (ignored) XIDs:
-	// FIXME: formalize the full list and document it.
-	// https://docs.nvidia.com/deploy/xid-errors/latest/analyzing-xid-catalog.html
-	// Application errors: the GPU should still be healthy
-	ignoredXids := []uint64{
-		13, // Graphics Engine Exception
-		31, // GPU memory page fault
-		32, // PBDMA Error
-		43, // GPU stopped processing
-		45, // Preemptive cleanup, due to previous errors
-		68, // Video processor exception
-		69, // Graphics Engine Class Error
-	}
-	for _, ignored := range ignoredXids {
-		disabled[ignored] = true
-	}
 
 	// Explicitly ENABLE specific XIDs,
 	for enabled := range enabled {
