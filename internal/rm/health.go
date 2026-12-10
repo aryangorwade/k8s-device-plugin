@@ -55,6 +55,14 @@ func groupByParent(devices []placedDevice) map[string][]*Device {
 	return grouped
 }
 
+// withHealth returns a copy of d with the specified health. Only ListAndWatch may write the health of
+// the managed devices, so the health checks send copies and ListAndWatch applies them by ID.
+func withHealth(d *Device, health string) *Device {
+	c := d.DeepCopy()
+	c.Health = health
+	return c
+}
+
 func matchesMigEvent(deviceGI, deviceCI, eventGI, eventCI uint32) bool {
 	giMatches := eventGI == nvml.GPU_INSTANCE_ID_ANY || deviceGI == eventGI
 	ciMatches := eventCI == nvml.COMPUTE_INSTANCE_ID_ANY || deviceCI == eventCI
@@ -62,7 +70,7 @@ func matchesMigEvent(deviceGI, deviceCI, eventGI, eventCI uint32) bool {
 }
 
 // CheckHealth performs health checks on a set of devices, writing device health updates to the 'health' channel
-func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, health chan<- HealthEvent) error {
+func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, health chan<- *Device) error {
 	xids := getDisabledHealthCheckXids()
 	if xids.IsAllDisabled() {
 		return nil
@@ -104,7 +112,7 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 		uuid, gi, ci, err := r.getDevicePlacement(d)
 		if err != nil {
 			klog.Warningf("Could not determine device placement for %v: %v; Marking it unhealthy.", d.ID, err)
-			health <- HealthEvent{Device: d, Health: pluginapi.Unhealthy}
+			health <- withHealth(d, pluginapi.Unhealthy)
 			continue
 		}
 		deviceIDToGiMap[d.ID] = gi
@@ -118,7 +126,7 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 		if ret != nvml.SUCCESS {
 			klog.Infof("unable to get device handle from UUID: %v; marking it as unhealthy", ret)
 			for _, d := range subdevices {
-				health <- HealthEvent{Device: d, Health: pluginapi.Unhealthy}
+				health <- withHealth(d, pluginapi.Unhealthy)
 			}
 			continue
 		}
@@ -127,7 +135,7 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 		if ret != nvml.SUCCESS {
 			klog.Infof("unable to determine the supported events for %v: %v; marking it as unhealthy", parentUUID, ret)
 			for _, d := range subdevices {
-				health <- HealthEvent{Device: d, Health: pluginapi.Unhealthy}
+				health <- withHealth(d, pluginapi.Unhealthy)
 			}
 			continue
 		}
@@ -139,7 +147,7 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 		case ret != nvml.SUCCESS:
 			klog.Infof("Marking device %v as unhealthy: %v", parentUUID, ret)
 			for _, d := range subdevices {
-				health <- HealthEvent{Device: d, Health: pluginapi.Unhealthy}
+				health <- withHealth(d, pluginapi.Unhealthy)
 			}
 		case supportedEvents&nvml.EventTypeGpuRecoveryAction != 0:
 			// A recovery action may be pending from before the plugin started. The XID that
@@ -162,7 +170,7 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 		if ret != nvml.SUCCESS {
 			klog.Infof("Error waiting for event: %v; Marking all devices as unhealthy", ret)
 			for _, d := range devices {
-				health <- HealthEvent{Device: d, Health: pluginapi.Unhealthy}
+				health <- withHealth(d, pluginapi.Unhealthy)
 			}
 			markRecoveryActionUnhealthy(lastGPUHealthState)
 			continue
@@ -184,7 +192,7 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 			// If we cannot reliably determine the device UUID, we mark all devices as unhealthy.
 			klog.Infof("Failed to determine uuid for event %v: %v; Marking all devices as unhealthy.", e, ret)
 			for _, d := range devices {
-				health <- HealthEvent{Device: d, Health: pluginapi.Unhealthy}
+				health <- withHealth(d, pluginapi.Unhealthy)
 			}
 			markRecoveryActionUnhealthy(lastGPUHealthState)
 			continue
@@ -223,7 +231,7 @@ func (r *nvmlResourceManager) checkHealth(stop <-chan any, devices Devices, heal
 			}
 
 			klog.Infof("XidCriticalError: Xid=%d on Device=%s; marking device as unhealthy.", e.EventData, d.ID)
-			health <- HealthEvent{Device: d, Health: pluginapi.Unhealthy}
+			health <- withHealth(d, pluginapi.Unhealthy)
 		}
 	}
 }
@@ -238,7 +246,7 @@ func markRecoveryActionUnhealthy(lastGPUHealthState map[string]bool) {
 // sendGpuRecoveryActionHealth marks the subdevices of a GPU healthy or unhealthy according to the GPU's
 // current recovery action, and returns whether they were marked healthy. A recovery action applies to
 // the whole GPU, so all of its MIG subdevices follow it. Sending stops once stop is closed.
-func sendGpuRecoveryActionHealth(stop <-chan any, gpu nvml.Device, parentUUID string, devices []*Device, health chan<- HealthEvent) bool {
+func sendGpuRecoveryActionHealth(stop <-chan any, gpu nvml.Device, parentUUID string, devices []*Device, health chan<- *Device) bool {
 	status := pluginapi.Unhealthy
 	action, err := getGpuRecoveryAction(gpu)
 	switch {
@@ -254,7 +262,7 @@ func sendGpuRecoveryActionHealth(stop <-chan any, gpu nvml.Device, parentUUID st
 	}
 	for _, d := range devices {
 		select {
-		case health <- HealthEvent{Device: d, Health: status}:
+		case health <- withHealth(d, status):
 		case <-stop:
 			return false
 		}

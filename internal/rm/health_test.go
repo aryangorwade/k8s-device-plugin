@@ -618,7 +618,7 @@ func TestSendGpuRecoveryActionHealth(t *testing.T) {
 		t.Run(tc.description, func(t *testing.T) {
 			mig1 := &Device{Device: pluginapi.Device{ID: "MIG-GPU-A/1/0"}}
 			mig2 := &Device{Device: pluginapi.Device{ID: "MIG-GPU-A/2/0"}}
-			health := make(chan HealthEvent, 2)
+			health := make(chan *Device, 2)
 
 			var logs strings.Builder
 			t.Cleanup(klog.CaptureState().Restore)
@@ -631,10 +631,21 @@ func TestSendGpuRecoveryActionHealth(t *testing.T) {
 			}
 			require.Equal(t, tc.expected == pluginapi.Healthy, healthy)
 			require.Len(t, health, 2)
-			require.Equal(t, HealthEvent{Device: mig1, Health: tc.expected}, <-health)
-			require.Equal(t, HealthEvent{Device: mig2, Health: tc.expected}, <-health)
+			requireHealthUpdate(t, health, mig1, tc.expected)
+			requireHealthUpdate(t, health, mig2, tc.expected)
 		})
 	}
+}
+
+// requireHealthUpdate receives the next health update and checks that it is a
+// copy of d with the specified health, leaving d itself unchanged.
+func requireHealthUpdate(t *testing.T, health <-chan *Device, d *Device, status string) {
+	t.Helper()
+	update := <-health
+	require.NotSame(t, d, update)
+	require.Equal(t, d.ID, update.ID)
+	require.Equal(t, status, update.Health)
+	require.Empty(t, d.Health)
 }
 
 func TestSendGpuRecoveryActionHealthReturnsOnStop(t *testing.T) {
@@ -642,7 +653,7 @@ func TestSendGpuRecoveryActionHealthReturnsOnStop(t *testing.T) {
 	close(stop)
 	gpu := &fakeFieldValuesDevice{value: recoveryActionValue(nvml.GPU_RECOVERY_ACTION_NONE)}
 	devices := []*Device{{Device: pluginapi.Device{ID: "GPU-A"}}}
-	require.False(t, sendGpuRecoveryActionHealth(stop, gpu, "GPU-A", devices, make(chan HealthEvent)))
+	require.False(t, sendGpuRecoveryActionHealth(stop, gpu, "GPU-A", devices, make(chan *Device)))
 }
 
 type waitResult struct {
@@ -698,11 +709,11 @@ func checkHealthReports(t *testing.T, gpu *fakeFieldValuesDevice, events []waitR
 	stop := make(chan any)
 	set := &fakeHealthEventSet{stop: stop, results: events}
 	manager := &nvmlResourceManager{nvml: &fakeNvmlLib{handle: gpu, set: set}}
-	health := make(chan HealthEvent, len(events)+1)
+	health := make(chan *Device, len(events)+1)
 	require.NoError(t, manager.checkHealth(stop, Devices{device.ID: device}, health))
 	require.Len(t, health, len(want))
 	for _, status := range want {
-		require.Equal(t, HealthEvent{Device: device, Health: status}, <-health)
+		requireHealthUpdate(t, health, device, status)
 	}
 }
 

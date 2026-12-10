@@ -103,7 +103,7 @@ func (r *nvmlResourceManager) GetDevicePaths(ids []string) []string {
 }
 
 // CheckHealth performs health checks on a set of devices, writing device health updates to the 'health' channel
-func (r *nvmlResourceManager) CheckHealth(stop <-chan any, health chan<- HealthEvent) error {
+func (r *nvmlResourceManager) CheckHealth(stop <-chan any, health chan<- *Device) error {
 	return r.checkHealth(stop, r.devices, health)
 }
 

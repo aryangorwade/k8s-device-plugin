@@ -387,19 +387,27 @@ func (s healthResponseStream) Send(response *pluginapi.ListAndWatchResponse) err
 	return nil
 }
 
+func withHealth(d *rm.Device, health string) *rm.Device {
+	c := d.DeepCopy()
+	c.Health = health
+	return c
+}
+
 // ListAndWatch must report the same GPU as Healthy due to its initial status,
 // then Unhealthy, then Healthy again after recovery due to the health values
-// received. The test queues both updates before calling ListAndWatch, so the
-// channel needs two slots.
+// received, ignoring the update for an unknown device. The test queues all
+// updates before calling ListAndWatch, so the channel needs three slots.
 func TestListAndWatchReportsRecovery(t *testing.T) {
 	device := &rm.Device{Device: pluginapi.Device{ID: "GPU-A", Health: pluginapi.Healthy}}
+	unknown := &rm.Device{Device: pluginapi.Device{ID: "GPU-B"}}
 	plugin := &nvidiaDevicePlugin{
 		rm:     &rm.ResourceManagerMock{DevicesFunc: func() rm.Devices { return rm.Devices{device.ID: device} }},
-		health: make(chan rm.HealthEvent, 2),
+		health: make(chan *rm.Device, 3),
 		stop:   make(chan any),
 	}
-	plugin.health <- rm.HealthEvent{Device: device, Health: pluginapi.Unhealthy}
-	plugin.health <- rm.HealthEvent{Device: device, Health: pluginapi.Healthy}
+	plugin.health <- withHealth(unknown, pluginapi.Unhealthy)
+	plugin.health <- withHealth(device, pluginapi.Unhealthy)
+	plugin.health <- withHealth(device, pluginapi.Healthy)
 
 	var reports []string
 	stream := healthResponseStream{receive: func(response *pluginapi.ListAndWatchResponse) {
@@ -418,7 +426,7 @@ func TestListAndWatchReportsRecovery(t *testing.T) {
 func TestHealthWorkerStopsAfterImmediateShutdown(t *testing.T) {
 	ctx := t.Context()
 	exited := make(chan struct{})
-	manager := &rm.ResourceManagerMock{CheckHealthFunc: func(stop <-chan any, _ chan<- rm.HealthEvent) error {
+	manager := &rm.ResourceManagerMock{CheckHealthFunc: func(stop <-chan any, _ chan<- *rm.Device) error {
 		select {
 		case <-stop:
 			close(exited)
@@ -439,5 +447,5 @@ func TestHealthWorkerStopsAfterImmediateShutdown(t *testing.T) {
 	calls := manager.CheckHealthCalls()
 	require.Len(t, calls, 1)
 	require.Equal(t, (<-chan any)(stop), calls[0].Stop)
-	require.Equal(t, (chan<- rm.HealthEvent)(health), calls[0].Health)
+	require.Equal(t, (chan<- *rm.Device)(health), calls[0].Health)
 }

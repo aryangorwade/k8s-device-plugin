@@ -19,7 +19,7 @@ var _ ResourceManager = &ResourceManagerMock{}
 //
 //		// make and configure a mocked ResourceManager
 //		mockedResourceManager := &ResourceManagerMock{
-//			CheckHealthFunc: func(stop <-chan any, health chan<- HealthEvent) error {
+//			CheckHealthFunc: func(stop <-chan any, health chan<- *Device) error {
 //				panic("mock out the CheckHealth method")
 //			},
 //			DevicesFunc: func() Devices {
@@ -45,7 +45,7 @@ var _ ResourceManager = &ResourceManagerMock{}
 //	}
 type ResourceManagerMock struct {
 	// CheckHealthFunc mocks the CheckHealth method.
-	CheckHealthFunc func(stop <-chan any, health chan<- HealthEvent) error
+	CheckHealthFunc func(stop <-chan any, health chan<- *Device) error
 
 	// DevicesFunc mocks the Devices method.
 	DevicesFunc func() Devices
@@ -69,7 +69,7 @@ type ResourceManagerMock struct {
 			// Stop is the stop argument value.
 			Stop <-chan any
 			// Health is the health argument value.
-			Health chan<- HealthEvent
+			Health chan<- *Device
 		}
 		// Devices holds details about calls to the Devices method.
 		Devices []struct {
@@ -106,10 +106,10 @@ type ResourceManagerMock struct {
 }
 
 // CheckHealth calls CheckHealthFunc.
-func (mock *ResourceManagerMock) CheckHealth(stop <-chan any, health chan<- HealthEvent) error {
+func (mock *ResourceManagerMock) CheckHealth(stop <-chan any, health chan<- *Device) error {
 	callInfo := struct {
 		Stop   <-chan any
-		Health chan<- HealthEvent
+		Health chan<- *Device
 	}{
 		Stop:   stop,
 		Health: health,
@@ -132,11 +132,11 @@ func (mock *ResourceManagerMock) CheckHealth(stop <-chan any, health chan<- Heal
 //	len(mockedResourceManager.CheckHealthCalls())
 func (mock *ResourceManagerMock) CheckHealthCalls() []struct {
 	Stop   <-chan any
-	Health chan<- HealthEvent
+	Health chan<- *Device
 } {
 	var calls []struct {
 		Stop   <-chan any
-		Health chan<- HealthEvent
+		Health chan<- *Device
 	}
 	mock.lockCheckHealth.RLock()
 	calls = mock.calls.CheckHealth

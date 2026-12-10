@@ -67,7 +67,7 @@ type nvidiaDevicePlugin struct {
 
 	socket string
 	server *grpc.Server
-	health chan rm.HealthEvent
+	health chan *rm.Device
 	stop   chan any
 
 	imexChannels imex.Channels
@@ -159,7 +159,7 @@ func isStaleSocket(socket string) bool {
 
 func (plugin *nvidiaDevicePlugin) initialize() {
 	plugin.server = grpc.NewServer([]grpc.ServerOption{}...)
-	plugin.health = make(chan rm.HealthEvent)
+	plugin.health = make(chan *rm.Device)
 	plugin.stop = make(chan any)
 }
 
@@ -325,10 +325,14 @@ func (plugin *nvidiaDevicePlugin) ListAndWatch(e *pluginapi.Empty, s pluginapi.D
 		select {
 		case <-plugin.stop:
 			return nil
-		case event := <-plugin.health:
-			// The embedded Device's health is only written here.
-			event.Device.Health = event.Health
-			klog.Infof("'%s' device marked %s: %s", plugin.rm.Resource(), strings.ToLower(event.Health), event.Device.ID)
+		case update := <-plugin.health:
+			d := plugin.rm.Devices().GetByID(update.ID)
+			if d == nil {
+				klog.Warningf("'%s' ignoring health update for unknown device: %s", plugin.rm.Resource(), update.ID)
+				continue
+			}
+			d.Health = update.Health
+			klog.Infof("'%s' device marked %s: %s", plugin.rm.Resource(), strings.ToLower(update.Health), d.ID)
 			if err := s.Send(&pluginapi.ListAndWatchResponse{Devices: plugin.apiDevices()}); err != nil {
 				return nil
 			}
