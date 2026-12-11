@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
 	"github.com/stretchr/testify/require"
@@ -671,4 +672,36 @@ func TestCheckHealthSkipsGPUsWithoutRecoveryEvents(t *testing.T) {
 	checkHealthReports(t, gpu, "", nil)
 	require.Zero(t, gpu.registeredEvents)
 	require.Zero(t, gpu.reads)
+}
+
+// The recovery action can lag the XID that causes it, so the read on the XID
+// returns a stale NONE. The recovery event that follows must still be read
+// while the GPU is marked healthy.
+func TestCheckHealthRecoveryEventAfterStaleRead(t *testing.T) {
+	gpu := gpuWithRecoveryAction(nvml.GPU_RECOVERY_ACTION_NONE)
+	checkHealthReports(t, gpu, "", []waitResult{
+		{event: xidEvent(gpu, 79)},
+		{event: recoveryEvent(gpu), before: func() {
+			gpu.value = recoveryActionValue(nvml.GPU_RECOVERY_ACTION_DRAIN_AND_RESET)
+		}},
+	}, pluginapi.Healthy, pluginapi.Healthy, pluginapi.Unhealthy)
+	require.Equal(t, 3, gpu.reads)
+}
+
+// If no recovery event follows a stale NONE, the follow-up read at the end of
+// the recheck window must detect the action.
+func TestCheckHealthFollowUpReadAfterRecheckWindow(t *testing.T) {
+	window := recoveryRecheckWindow
+	t.Cleanup(func() { recoveryRecheckWindow = window })
+	recoveryRecheckWindow = 20 * time.Millisecond
+
+	gpu := gpuWithRecoveryAction(nvml.GPU_RECOVERY_ACTION_NONE)
+	checkHealthReports(t, gpu, "", []waitResult{
+		{event: xidEvent(gpu, 79)},
+		{ret: nvml.ERROR_TIMEOUT, before: func() {
+			gpu.value = recoveryActionValue(nvml.GPU_RECOVERY_ACTION_DRAIN_AND_RESET)
+			time.Sleep(2 * recoveryRecheckWindow)
+		}},
+	}, pluginapi.Healthy, pluginapi.Healthy, pluginapi.Unhealthy)
+	require.Equal(t, 3, gpu.reads)
 }
